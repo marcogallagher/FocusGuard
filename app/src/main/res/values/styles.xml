@@ -1,0 +1,10 @@
+<resources>
+    <color name="yellow">#FFD43B</color>
+    <color name="paper">#FFF4DC</color>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#111111</item>
+    </style>
+</resources>
