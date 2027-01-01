@@ -3,8 +3,6 @@ package com.focusguard
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -17,7 +15,6 @@ import android.widget.Toast
 
 class SettingsActivity : Activity() {
     private lateinit var root: LinearLayout
-    private val command = "pm grant com.focusguard android.permission.WRITE_SECURE_SETTINGS"
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -35,6 +32,12 @@ class SettingsActivity : Activity() {
         render()
     }
 
+    private fun open(intent: Intent) {
+        try { startActivity(intent) } catch (e: Exception) {
+            Toast.makeText(this, "Buka manual lewat Pengaturan", Toast.LENGTH_LONG).show()
+        }
+    }
+
     @SuppressLint("BatteryLife")
     private fun render() {
         root.removeAllViews()
@@ -47,15 +50,15 @@ class SettingsActivity : Activity() {
         battery.put(label("1. Penghemat baterai", 18f, true), 0)
         battery.put(label(if (free) "Sudah dikecualikan." else "Masih membatasi FocusGuard."))
         if (!free) battery.put(tile("KECUALIKAN", YELLOW) {
-            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:$packageName")))
         })
 
         val auto = root.put(card(BLUE), 14)
         auto.put(label("2. Mulai otomatis", 18f, true), 0)
-        auto.put(label("Di info aplikasi, aktifkan Autostart dan set baterai ke Tanpa batasan. Lalu kunci FocusGuard di recent."))
+        auto.put(label("Aktifkan Autostart, izinkan jalan di latar belakang, lalu kunci FocusGuard di recent."))
         auto.put(tile("BUKA INFO APLIKASI", WHITE) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:$packageName")))
         })
 
@@ -69,15 +72,14 @@ class SettingsActivity : Activity() {
                 Guard.restore(this)
                 render()
             })
-        } else {
-            restore.put(label("Belum ada izin. Jalankan perintah ini sekali lewat ADB:"))
-            restore.put(label("adb shell $command", 13f, true))
-            restore.put(label("Tanpa PC: aktifkan Debugging nirkabel, pakai aplikasi LADB, lalu tempel perintahnya (tanpa 'adb shell')."))
-            restore.put(tile("SALIN PERINTAH", WHITE) {
-                getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("adb", command))
-                Toast.makeText(this, "Disalin", Toast.LENGTH_SHORT).show()
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            restore.put(label("Sambungkan Wi-Fi dan nyalakan Opsi pengembang. Tekan tombol ini, buka Debugging nirkabel > Pasangkan perangkat dengan kode, lalu isi kodenya di notifikasi FocusGuard."))
+            restore.put(tile("PAIRING SEKARANG", GREEN) {
+                startForegroundService(Intent(this, PairService::class.java))
+                open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
             })
+        } else {
+            restore.put(label("Android di bawah 11 perlu PC: adb shell pm grant com.focusguard android.permission.WRITE_SECURE_SETTINGS"))
         }
     }
 }
