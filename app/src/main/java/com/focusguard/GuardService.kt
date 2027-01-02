@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -15,12 +16,16 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 
 class GuardService : AccessibilityService() {
+    companion object {
+        @Volatile var running = false
+    }
+
     private lateinit var store: Store
     private val handler = Handler(Looper.getMainLooper())
     private var current = ""
     private var overlay: View? = null
-    private var shownFor = ""
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).build()
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).build()
+    private val known = HashMap<String, Boolean>()
 
     private val tick = object : Runnable {
         override fun run() {
@@ -29,33 +34,49 @@ class GuardService : AccessibilityService() {
         }
     }
 
-    override fun onServiceConnected() {
+    override fun onCreate() {
+        super.onCreate()
         store = Store(this)
+    }
+
+    override fun onServiceConnected() {
+        running = true
+        KeepAliveService.start(this)
         handler.removeCallbacks(tick)
         handler.post(tick)
+    }
+
+    private fun isApp(pkg: String) = known.getOrPut(pkg) {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        packageManager.getLaunchIntentForPackage(pkg) != null ||
+            packageManager.queryIntentActivities(home, 0)
+                .any { it.activityInfo.packageName == pkg }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         val pkg = e.packageName?.toString() ?: return
         val cls = e.className?.toString() ?: ""
-        // Abaikan overlay sendiri, keyboard, dan panel sistem
         if (pkg == packageName && !cls.endsWith("MainActivity")) return
         if (cls == "android.inputmethodservice.SoftInputWindow") return
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val isHome = packageManager.queryIntentActivities(home, 0)
-            .any { it.activityInfo.packageName == pkg }
-        if (!isHome && packageManager.getLaunchIntentForPackage(pkg) == null) return
+        if (!isApp(pkg)) return
         current = pkg
         check()
     }
 
     private fun check() {
-        if (!store.blockedNow(current)) hide()
-        else if (shownFor != current) show(current)
+        if (overlay == null && store.blockedNow(current)) block(current)
+    }
+
+    private fun block(pkg: String) {
+        show(pkg)
+        val audio = getSystemService(AudioManager::class.java)
+        audio.requestAudioFocus(focus)
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
+            audio.dispatchMediaKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
     private fun show(pkg: String) {
-        hide()
         val name = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
         } catch (e: Exception) { pkg }
@@ -76,6 +97,8 @@ class GuardService : AccessibilityService() {
             else "Tidak ada jadwal akses dalam 7 hari ke depan."
         ))
         screen.put(tile("KEMBALI KE BERANDA", YELLOW, R.drawable.ic_home) {
+            current = ""
+            hide()
             performGlobalAction(GLOBAL_ACTION_HOME)
         }, 20)
 
@@ -87,9 +110,7 @@ class GuardService : AccessibilityService() {
             PixelFormat.OPAQUE
         )
         getSystemService(WindowManager::class.java).addView(screen, params)
-        getSystemService(AudioManager::class.java).requestAudioFocus(focus)
         overlay = screen
-        shownFor = pkg
     }
 
     private fun hide() {
@@ -98,12 +119,17 @@ class GuardService : AccessibilityService() {
             getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)
         }
         overlay = null
-        shownFor = ""
     }
 
     override fun onInterrupt() {}
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        running = false
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        running = false
         handler.removeCallbacks(tick)
         hide()
         super.onDestroy()
