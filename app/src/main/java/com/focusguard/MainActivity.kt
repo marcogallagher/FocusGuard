@@ -2,11 +2,14 @@ package com.focusguard
 
 import android.app.Activity
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +18,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.*
+import kotlin.concurrent.thread
 
 class WeekView(c: Context, private val rules: List<Rule>, private val onDay: (Int) -> Unit) : View(c) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -50,9 +54,12 @@ class WeekView(c: Context, private val rules: List<Rule>, private val onDay: (In
     }
 }
 
+class AppInfo(val pkg: String, val name: String, val icon: Drawable)
+
 class MainActivity : Activity() {
     private lateinit var store: Store
     private lateinit var root: LinearLayout
+    private var apps: List<AppInfo>? = null
     private var editing: Pair<String, String>? = null
     private var selectedDay = 0
     private val updaters = mutableListOf<() -> Unit>()
@@ -72,6 +79,23 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), dp(40))
         }
         setContentView(ScrollView(this).apply { addView(root) })
+        loadApps()
+    }
+
+    private fun loadApps() = thread {
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val list = packageManager.queryIntentActivities(query, 0)
+            .distinctBy { it.activityInfo.packageName }
+            .filter { it.activityInfo.packageName !in listOf(packageName, "com.android.settings") }
+            .map {
+                AppInfo(it.activityInfo.packageName,
+                    it.loadLabel(packageManager).toString(), it.loadIcon(packageManager))
+            }
+            .sortedBy { it.name.lowercase() }
+        runOnUiThread {
+            apps = list
+            if (editing == null && !isDestroyed) showList()
+        }
     }
 
     override fun onResume() {
@@ -79,6 +103,7 @@ class MainActivity : Activity() {
         KeepAliveService.start(this)
         Guard.restore(this)
         editing?.let { showEditor(it.first, it.second) } ?: showList()
+        handler.removeCallbacks(tick)
         handler.post(tick)
     }
 
@@ -118,6 +143,19 @@ class MainActivity : Activity() {
         head.addView(ImageView(this).apply { setImageResource(R.drawable.ic_logo) }, dp(72), dp(72))
         head.addView(label("FOCUSGUARD", 26f, true))
 
+        val prefs = getSharedPreferences("focusguard", MODE_PRIVATE)
+        prefs.getString("crash", null)?.let { error ->
+            val box = root.put(card(WHITE))
+            box.put(label("ERROR TERAKHIR", 16f, true), 0)
+            box.put(label(error.lineSequence().take(4).joinToString("\n"), 11f))
+            box.put(tile("SALIN DAN HAPUS", YELLOW) {
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("error", error))
+                prefs.edit().remove("crash").apply()
+                showList()
+            })
+        }
+
         val warn = root.put(card(RED))
         warn.put(label("Layanan Aksesibilitas mati. Pemblokiran tidak berjalan.", 15f, true), 0)
         warn.put(tile("NYALAKAN", YELLOW) {
@@ -133,48 +171,36 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }, 14)
 
-        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val selected = store.apps
-        val apps = packageManager.queryIntentActivities(query, 0)
-            .distinctBy { it.activityInfo.packageName }
-            .filter { it.activityInfo.packageName !in listOf(packageName, "com.android.settings") }
-            .sortedWith(compareBy(
-                { it.activityInfo.packageName !in selected },
-                { it.loadLabel(packageManager).toString().lowercase() }
-            ))
-
         updaters.add {
             warn.visibility = if (Guard.serviceOn(this)) View.GONE else View.VISIBLE
-            val n = apps.count { it.activityInfo.packageName in store.apps }
-            count.text = "$n APLIKASI DIBATASI"
+            count.text = "${store.apps.size} APLIKASI DIBATASI"
         }
 
-        apps.forEach { info ->
-            val pkg = info.activityInfo.packageName
-            val name = info.loadLabel(packageManager).toString()
+        val loaded = apps
+        if (loaded == null) root.put(label("Memuat aplikasi...", 16f, true), 20)
+        val selected = store.apps
+        loaded?.sortedBy { it.pkg !in selected }?.forEach { app ->
             val row = root.put(card(WHITE).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setOnClickListener { showEditor(pkg, name) }
+                setOnClickListener { showEditor(app.pkg, app.name) }
             })
-            row.addView(ImageView(this).apply {
-                setImageDrawable(info.loadIcon(packageManager))
-            }, dp(44), dp(44))
+            row.addView(ImageView(this).apply { setImageDrawable(app.icon) }, dp(44), dp(44))
             val texts = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, dp(8), 0)
             }
-            texts.addView(label(name, 16f, true))
+            texts.addView(label(app.name, 16f, true))
             val status = label("", 13f)
             texts.addView(status)
             row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(toggle({ pkg in store.apps }, { store.setEnabled(pkg, it) }))
+            row.addView(toggle({ app.pkg in store.apps }, { store.setEnabled(app.pkg, it) }))
             updaters.add {
                 status.text = when {
-                    pkg !in store.apps -> "Ketuk untuk atur jadwal"
+                    app.pkg !in store.apps -> "Ketuk untuk atur jadwal"
                     !store.master -> "Saklar utama mati"
-                    store.rules(pkg).isEmpty() -> "Belum ada jadwal"
-                    store.blockedNow(pkg) -> "DIBLOKIR SEKARANG"
+                    store.rules(app.pkg).isEmpty() -> "Belum ada jadwal"
+                    store.blockedNow(app.pkg) -> "DIBLOKIR SEKARANG"
                     else -> "Bisa dibuka sekarang"
                 }
             }
